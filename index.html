@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="おかいもの">
+<meta name="theme-color" content="#f3f7f5">
+<title>おかいもの</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+:root{--bg:#f3f7f5;--card:#fff;--text:#25332f;--sub:#677a73;--line:#d7e4de;--accent:#27765f;--soft:#ddefe8}
+@media (prefers-color-scheme:dark){:root{--bg:#171d1b;--card:#222a27;--text:#e8f1ed;--sub:#9eb2aa;--line:#34413c;--accent:#6fc3a6;--soft:#263f36}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:17px}
+main{max-width:560px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 90px)}
+h1{font-size:22px;margin:4px 0 12px}h2{font-size:15px;color:var(--sub);margin:22px 0 8px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;min-height:44px}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600;white-space:nowrap}
+.danger{color:#c0533a}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.row{display:flex;gap:8px;margin-bottom:8px}
+.row .main{flex:1;text-align:left;min-height:56px;overflow-wrap:anywhere}
+.check{width:56px;font-size:22px;padding:0}
+.done .main{opacity:.45;text-decoration:line-through}
+.done .check,.on{background:var(--soft);border-color:var(--accent)}
+.empty{color:var(--sub);border:1px dashed var(--line);border-radius:12px;padding:16px;line-height:1.7;margin-bottom:8px}
+.note{color:var(--sub);font-size:14px;line-height:1.6}
+input[type=text],input[type=password]{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;background:none;color:var(--sub);min-height:60px}
+nav button[aria-current=page]{color:var(--accent);font-weight:700;box-shadow:inset 0 3px var(--accent)}
+dialog{border:0;padding:20px 16px calc(env(safe-area-inset-bottom) + 20px);width:100%;max-width:560px;max-height:85vh;margin:auto auto 0;border-radius:20px 20px 0 0;background:var(--bg);color:var(--text)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+#lock{position:fixed;inset:0;background:var(--bg);z-index:10;padding:30vh 24px 0;text-align:center}
+#lock[hidden]{display:none}
+.stack>*{margin-bottom:10px}
+</style>
+</head>
+<body>
+<main id="view"></main>
+<nav id="nav">
+<button data-tab="want">ほしいもの</button>
+<button data-tab="shop">おみせ</button>
+<button data-tab="set">設定</button>
+</nav>
+<dialog id="sheet"></dialog>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<div id="lock" hidden>
+<form id="lockForm" class="stack">
+<p>パスワードを入力してね</p>
+<input type="password" id="lockInput" autocomplete="current-password">
+<button class="primary">ひらく</button>
+<p id="lockMsg" class="note"></p>
+<button type="button" id="forgot">忘れたとき</button>
+</form>
+</div>
+<script>
+"use strict";
+const KEY="okaimono-v1";
+const blank=()=>({items:[],shops:[],lock:null});
+let data=blank(),tab="want",view=null;
+function valid(s){
+  if(!s||!Array.isArray(s.items)||!Array.isArray(s.shops))throw new Error("bad");
+  const shops=s.shops.map(x=>({id:String(x.id),name:String(x.name)}));
+  const ids=new Set(shops.map(x=>x.id));
+  const items=s.items.map(i=>({id:String(i.id),name:String(i.name),done:!!i.done,shops:(i.shops||[]).map(String).filter(x=>ids.has(x))}));
+  return {items,shops,lock:s.lock&&s.lock.salt&&s.lock.hash?s.lock:null};
+}
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s)data=valid(s)}catch(e){}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){alert("保存できませんでした。プライベートモードを使っていないか確認してね")}}
+const $=s=>document.querySelector(s);
+const esc=s=>s.replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const item=id=>data.items.find(i=>i.id===id);
+const shop=id=>data.shops.find(x=>x.id===id);
+
+const row=i=>`<div class="row ${i.done?"done":""}"><button class="main" data-act="item" data-id="${esc(i.id)}">${esc(i.name)}</button><button class="check" data-act="check" data-id="${esc(i.id)}" aria-pressed="${i.done}" aria-label="${esc(i.name)}を買った">${i.done?"✓":""}</button></div>`;
+const addForm=(kind,label,shopId="")=>`<form class="row add" data-kind="${kind}" data-shop="${esc(shopId)}"><input type="text" name="name" placeholder="${label}" aria-label="${label}" enterkeyhint="done"><button class="primary">追加</button></form>`;
+const plain=(x,act)=>`<div class="row"><button class="main" data-act="${act}" data-id="${esc(x.id)}">${esc(x.name)}</button></div>`;
+
+function render(){
+  document.querySelectorAll("#nav button").forEach(b=>b.dataset.tab===tab?b.setAttribute("aria-current","page"):b.removeAttribute("aria-current"));
+  let h="";
+  if(tab==="want"){
+    h=`<h1>ほしいもの</h1>${addForm("item","ほしいものを入力")}
+    ${data.items.map(row).join("")||'<div class="empty">ほしいものを入れてね。<br>名前をタップすると、売っているお店を選べます。</div>'}
+    ${data.items.some(i=>i.done)?'<button data-act="clearDone">チェックしたものを消す</button>':""}`;
+  }else if(tab==="shop"){
+    h=`<h1>おみせ</h1>${addForm("shop","お店の名前（例：ダイソー）")}
+    ${data.shops.map(x=>{const n=data.items.filter(i=>!i.done&&i.shops.includes(x.id)).length;return `<div class="row"><button class="main" data-act="shop" data-id="${esc(x.id)}">${esc(x.name)} <span class="note">${n?"ほしいもの "+n+"こ":"今はなし"}</span></button></div>`}).join("")||'<div class="empty">よく行くお店を入れてね。</div>'}`;
+  }else{
+    h=`<h1>設定</h1>
+    <h2>お店の名前を直す・消す</h2>${data.shops.map(x=>plain(x,"editShop")).join("")||'<p class="note">まだありません</p>'}
+    <h2>バックアップ</h2><div class="chips"><button data-act="export">保存する</button><button data-act="import">読み込む</button></div>
+    <p class="note">中身はこのスマホの中だけにあります。ときどき保存しておくと安心です。</p>
+    <h2>パスワードロック</h2><button data-act="lock">${data.lock?"オフにする":"オンにする"}</button>
+    <p class="note">画面を開けにくくする鍵です。バックアップファイルは暗号化されません。</p>`;
+  }
+  $("#view").innerHTML=h;
+}
+function open(html,outside){const s=$("#sheet");s.dataset.outside=outside?"1":"";s.innerHTML=html;if(!s.open)s.showModal();s.scrollTop=0}
+const close=()=>{view=null;$("#sheet").close()};
+const closeBtn='<button type="button" data-act="close">とじる</button>';
+function showItem(id){
+  const i=item(id);view=["item",id];
+  open(`<h1>${esc(i.name)}</h1><h2>売っているお店</h2><div class="chips">${i.shops.map(s=>`<button data-act="shop" data-id="${esc(s)}">${esc(shop(s).name)}</button>`).join("")||'<span class="note">まだ選んでいません</span>'}</div><p class="chips"><button class="primary" data-act="editItem" data-id="${esc(id)}">お店を選ぶ・編集</button>${closeBtn}</p>`,true);
+}
+function showShop(id){
+  view=["shop",id];
+  const list=data.items.filter(i=>i.shops.includes(id));
+  open(`<h1>${esc(shop(id).name)}</h1>${addForm("item","このお店で買うものを追加",id)}${list.map(row).join("")||'<p class="note">このお店でほしいものはまだありません</p>'}<p>${closeBtn}</p>`,true);
+}
+// 開いている画面を、スクロール位置を保ったまま描き直す
+function refresh(){
+  render();
+  if(!view)return;
+  const top=$("#sheet").scrollTop;
+  (view[0]==="item"?showItem:showShop)(view[1]);
+  $("#sheet").scrollTop=top;
+}
+function editItem(id){
+  const i=item(id);view=null;
+  open(`<form id="edit" class="stack" data-kind="item" data-id="${esc(id)}"><h1>ほしいものを編集</h1><input type="text" name="name" required value="${esc(i.name)}">
+  <h2>売っているお店（タップで選ぶ）</h2><div class="chips" id="picks">${data.shops.map(x=>`<button type="button" data-act="pick" data-id="${esc(x.id)}" class="${i.shops.includes(x.id)?"on":""}" aria-pressed="${i.shops.includes(x.id)}">${esc(x.name)}</button>`).join("")}</div>
+  <div class="row"><input type="text" id="newShop" placeholder="新しいお店の名前" aria-label="新しいお店の名前"><button type="button" class="primary" data-act="newShop">お店を追加</button></div>
+  <div class="chips"><button class="primary">保存</button>${closeBtn}<button type="button" class="danger" data-act="del">削除</button></div></form>`);
+}
+function editShop(id){
+  view=null;
+  open(`<form id="edit" class="stack" data-kind="shop" data-id="${esc(id)}"><h1>お店を編集</h1><input type="text" name="name" required value="${esc(shop(id).name)}"><div class="chips"><button class="primary">保存</button>${closeBtn}<button type="button" class="danger" data-act="del">削除</button></div></form>`);
+}
+document.addEventListener("submit",e=>{
+  const f=e.target;
+  if(f.id==="lockForm")return;
+  e.preventDefault();
+  const name=f.elements.name.value.trim();
+  if(!name)return;
+  if(f.classList.contains("add")){
+    const inSheet=!!f.closest("#sheet");
+    if(f.dataset.kind==="shop")data.shops.push({id:uid(),name});
+    else data.items.push({id:uid(),name,done:false,shops:f.dataset.shop?[f.dataset.shop]:[]});
+    save();
+    if(inSheet)refresh();else render();
+    const input=$((inSheet?"#sheet":"#view")+" .add input");if(input)input.focus();
+    return;
+  }
+  const x=f.dataset.kind==="item"?item(f.dataset.id):shop(f.dataset.id);
+  x.name=name;
+  if(f.dataset.kind==="item")x.shops=[...f.querySelectorAll("[data-act=pick].on")].map(b=>b.dataset.id);
+  save();close();render();
+});
+$("#sheet").addEventListener("click",e=>{
+  const s=e.currentTarget;
+  if(!s.dataset.outside||e.target!==s)return;
+  const r=s.getBoundingClientRect();
+  if(e.clientY<r.top||e.clientY>r.bottom||e.clientX<r.left||e.clientX>r.right)close();
+});
+$("#sheet").addEventListener("close",()=>{if(!$("#sheet").open)view=null});
+async function hash(pw,salt){
+  const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveBits"]);
+  const b=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:new TextEncoder().encode(salt),iterations:200000},k,256);
+  return [...new Uint8Array(b)].map(n=>n.toString(16).padStart(2,"0")).join("");
+}
+async function exportData(){
+  const {lock,...rest}=data;
+  const file=new File([JSON.stringify(rest,null,2)],"okaimono-backup.json",{type:"application/json"});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file]})}catch(e){}return}
+  const a=document.createElement("a");a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+}
+$("#file").addEventListener("change",async e=>{
+  if(!e.target.files[0])return;
+  try{
+    const next=valid(JSON.parse(await e.target.files[0].text()));
+    if((data.items.length||data.shops.length)&&!confirm("今の中身を、ファイルの中身に置きかえます。いい？"))return;
+    next.lock=data.lock;data=next;save();tab="want";render();
+  }catch(err){alert("読み込めませんでした。ファイルを確認してね")}
+  finally{e.target.value=""}
+});
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("button");
+  if(!b)return;
+  if(b.dataset.tab){tab=b.dataset.tab;render();scrollTo(0,0);return}
+  const {act,id}=b.dataset;
+  if(act==="item")showItem(id);
+  else if(act==="shop")showShop(id);
+  else if(act==="close")close();
+  else if(act==="check"){const i=item(id);i.done=!i.done;save();refresh()}
+  else if(act==="clearDone"){if(confirm("チェックしたものを消していい？")){data.items=data.items.filter(i=>!i.done);save();render()}}
+  else if(act==="editItem")editItem(id);
+  else if(act==="editShop")editShop(id);
+  else if(act==="pick")b.setAttribute("aria-pressed",b.classList.toggle("on"));
+  else if(act==="newShop"){
+    const name=$("#newShop").value.trim();
+    if(!name)return;
+    const x={id:uid(),name};data.shops.push(x);save();render();
+    const c=document.createElement("button");
+    c.type="button";c.dataset.act="pick";c.dataset.id=x.id;c.className="on";c.setAttribute("aria-pressed","true");c.textContent=name;
+    $("#picks").append(c);$("#newShop").value="";
+  }
+  else if(act==="del"){
+    const f=b.closest("form"),x=f.dataset.id;
+    if(!confirm("削除していい？"))return;
+    if(f.dataset.kind==="item")data.items=data.items.filter(i=>i.id!==x);
+    else{data.shops=data.shops.filter(s=>s.id!==x);data.items.forEach(i=>i.shops=i.shops.filter(s=>s!==x))}
+    save();close();render();
+  }
+  else if(act==="export")exportData();
+  else if(act==="import"){
+    const home=navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
+    open(`<h1>ホーム画面のアイコンから開いたアプリだよね？</h1><p class="note">${home?"✅ 今はアイコンから開いています。このまま進んで大丈夫です。":"⚠️ 今はブラウザで開いているみたいです。ここで読み込んでも、ホーム画面のアプリには入りません。アイコンから開いてね。"}</p><div class="chips"><button class="primary" data-act="pickFile">ファイルを選ぶ</button>${closeBtn}</div>`,true);
+  }
+  else if(act==="pickFile"){close();$("#file").click()}
+  else if(act==="lock"){
+    if(data.lock){if(confirm("ロックをオフにする？")){data.lock=null;save();render()}return}
+    open(`<div class="stack"><h1>パスワードを決める</h1><input type="password" id="p1" placeholder="パスワード" autocomplete="new-password"><input type="password" id="p2" placeholder="もう一度" autocomplete="new-password"><div class="chips"><button class="primary" data-act="setLock">設定する</button>${closeBtn}</div></div>`);
+  }
+  else if(act==="setLock"){
+    const p=$("#p1").value;
+    if(!p||p!==$("#p2").value){alert("2つのパスワードが同じになるように入力してね");return}
+    const salt=uid()+uid();
+    data.lock={salt,hash:await hash(p,salt)};save();close();render();
+  }
+});
+$("#lockForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(await hash($("#lockInput").value,data.lock.salt)===data.lock.hash){$("#lock").hidden=true;$("#lockInput").value="";$("#lockMsg").textContent=""}
+  else $("#lockMsg").textContent="パスワードが違うみたい";
+});
+$("#forgot").addEventListener("click",()=>{
+  if(!confirm("中身を全部消して最初からにします。消していい？"))return;
+  data=blank();save();$("#lock").hidden=true;render();
+});
+const lockNow=()=>{if(data.lock){close();$("#lock").hidden=false}};
+document.addEventListener("visibilitychange",()=>{if(document.hidden)lockNow()});
+render();lockNow();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>
